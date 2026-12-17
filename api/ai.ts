@@ -256,6 +256,17 @@ export async function processAIRequest(
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  res.setHeader('Cache-Control', 'no-store')
+
+  if (req.method === 'GET') {
+    return res.status(200).json({
+      status: 'ok',
+      geminiConfigured: Boolean(
+        process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim(),
+      ),
+    })
+  }
+
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' })
   }

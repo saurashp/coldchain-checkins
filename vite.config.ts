@@ -27,6 +27,7 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
   res.statusCode = status
   res.setHeader('Content-Type', 'application/json')
+  res.setHeader('Cache-Control', 'no-store')
   res.end(JSON.stringify(payload))
 }
 
@@ -37,6 +38,14 @@ function localAiApiPlugin(geminiApiKey: string | undefined): Plugin {
       server.middlewares.use('/api/ai', async (req, res, next) => {
         if (req.url && req.url !== '/' && req.url !== '') {
           next()
+          return
+        }
+
+        if (req.method === 'GET') {
+          sendJson(res, 200, {
+            status: 'ok',
+            geminiConfigured: Boolean(geminiApiKey && geminiApiKey.trim()),
+          })
           return
         }
 
@@ -64,5 +73,23 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), tailwindcss(), localAiApiPlugin(geminiApiKey)],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /[\\/]node_modules[\\/](react|react-dom|react-router-dom)[\\/]/,
+              },
+              {
+                name: 'supabase-vendor',
+                test: /[\\/]node_modules[\\/]@supabase[\\/]/,
+              },
+            ],
+          },
+        },
+      },
+    },
   }
 })
