@@ -58,6 +58,21 @@ function stripJsonFences(raw: string): string {
   return trimmed
 }
 
+const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503])
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function isTransientErrorMessage(message: string): boolean {
+  const lower = message.toLowerCase()
+  return (
+    lower.includes('high demand') ||
+    lower.includes('temporarily unavailable') ||
+    lower.includes('rate limit')
+  )
+}
+
 async function callGeminiJson<T>(
   apiKey: string,
   systemInstruction: string,
@@ -65,42 +80,68 @@ async function callGeminiJson<T>(
   responseSchema: Record<string, unknown>,
 ): Promise<T> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`
-
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: systemInstruction }],
+  const requestBody = JSON.stringify({
+    systemInstruction: {
+      parts: [{ text: systemInstruction }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: userPrompt }],
       },
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: userPrompt }],
-        },
-      ],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseSchema,
-        temperature: 0.3,
-      },
-    }),
+    ],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema,
+      temperature: 0.3,
+    },
   })
 
-  const data = (await response.json()) as GeminiResponse
+  const maxAttempts = 3
+  let lastError: Error = new Error('Gemini API request failed.')
 
-  if (!response.ok) {
-    throw new Error(
-      data.error?.message || `Gemini API failed with status ${response.status}`,
-    )
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: requestBody,
+      })
+
+      const data = (await response.json()) as GeminiResponse
+
+      if (!response.ok) {
+        const msg =
+          data.error?.message || `Gemini API failed with status ${response.status}`
+        lastError = new Error(msg)
+        const shouldRetry =
+          attempt < maxAttempts &&
+          (RETRYABLE_STATUS_CODES.has(response.status) ||
+            isTransientErrorMessage(msg))
+        if (shouldRetry) {
+          await sleep(400 * attempt)
+          continue
+        }
+        throw lastError
+      }
+
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text
+      if (!rawText) {
+        throw new Error('Gemini returned an empty response.')
+      }
+
+      return JSON.parse(stripJsonFences(rawText)) as T
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err))
+      if (attempt < maxAttempts && isTransientErrorMessage(lastError.message)) {
+        await sleep(400 * attempt)
+        continue
+      }
+      throw lastError
+    }
   }
 
-  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response.')
-  }
-
-  return JSON.parse(stripJsonFences(rawText)) as T
+  throw lastError
 }
 
 export async function processAIRequest(
